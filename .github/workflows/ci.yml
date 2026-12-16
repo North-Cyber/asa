@@ -1,0 +1,50 @@
+﻿name: Asa Security CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run full unit & live proxy security test suite
+        run: python -W error::ResourceWarning -m unittest discover -s tests -v
+
+      - name: Run in-process attack simulation
+        run: python asa_cli.py demo
+
+      - name: Run live MCP 2026-07-28 HTTP + stdio proxy verification
+        run: python asa_cli.py live-test
+
+      - name: Verify clean manifest scan & SARIF 2.1.0 export
+        run: python asa_cli.py scan mcp_tools_clean.json --sarif-out asa-clean.sarif
+
+      - name: Upload SARIF report to GitHub Security tab
+        if: matrix.python-version == '3.14'
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: asa-clean.sarif
+
+      - name: Verify audit ledger integrity & SIEM CEF export
+        run: |
+          python asa_cli.py audit-verify asa_live_audit.jsonl
+          python asa_cli.py audit-export asa_live_audit.jsonl --out asa_siem.cef

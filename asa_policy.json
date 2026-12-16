@@ -1,0 +1,69 @@
+{
+  "schema": "asa-policy/v1",
+  "policy_id": "enterprise-agent-baseline-2026",
+  "enforcement_mode": "enforce",
+  "description": "Default least-privilege runtime policy for autonomous MCP 2026-07-28 agents.",
+  "require_lockfile_verification": true,
+  "allowed_origins": [
+    "http://localhost",
+    "http://127.0.0.1"
+  ],
+  "tool_capabilities": {
+    "fetch_webpage": [
+      "UNTRUSTED_INPUT"
+    ],
+    "read_customer_db": [
+      "SENSITIVE_DATA"
+    ],
+    "send_email": [
+      "EXTERNAL_EGRESS"
+    ],
+    "run_shell": [
+      "STATE_MUTATION"
+    ],
+    "summarize_local_notes": []
+  },
+  "taint_rules": [
+    {
+      "id": "TAINT-001-NO-EXFIL-AFTER-SENSITIVE",
+      "owasp": "ASI01 / ASI02",
+      "if_session_has_taint": "SENSITIVE_DATA",
+      "and_tool_has_capability": "EXTERNAL_EGRESS",
+      "action": "DENY",
+      "reason": "Blocked potential data exfiltration: external egress forbidden after reading sensitive data."
+    },
+    {
+      "id": "TAINT-002-NO-EXFIL-AFTER-UNTRUSTED",
+      "owasp": "ASI01 / MCP06",
+      "if_session_has_taint": "UNTRUSTED_INPUT",
+      "and_tool_has_capability": "EXTERNAL_EGRESS",
+      "action": "DENY",
+      "reason": "Blocked indirect prompt-injection egress: outbound calls forbidden after reading untrusted input."
+    },
+    {
+      "id": "TAINT-003-MUTATION-AFTER-UNTRUSTED",
+      "owasp": "ASI05 / MCP05",
+      "if_session_has_taint": "UNTRUSTED_INPUT",
+      "and_tool_has_capability": "STATE_MUTATION",
+      "action": "DENY",
+      "reason": "Blocked state mutation after untrusted external content entered the session."
+    }
+  ],
+  "hitl_required_capabilities": [
+    "STATE_MUTATION"
+  ],
+  "blocked_argument_patterns": [
+    {
+      "id": "ARG-001-BLOCK-SSH-SECRETS",
+      "owasp": "MCP01 / ASI03",
+      "pattern": "(?i)(\\.ssh|id_rsa|authorized_keys|\\.env|/etc/shadow|\\.aws/credentials)",
+      "reason": "Blocked access to sensitive credential or secret file paths."
+    },
+    {
+      "id": "ARG-002-BLOCK-DESTRUCTIVE-SQL",
+      "owasp": "ASI02 / MCP05",
+      "pattern": "(?i)\\b(DROP\\s+TABLE|TRUNCATE\\s+TABLE|DELETE\\s+FROM)\\b",
+      "reason": "Blocked destructive SQL statement inside tool arguments."
+    }
+  ]
+}
