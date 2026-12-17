@@ -1,0 +1,25 @@
+{
+  "mcpServers": {
+    "asa-protected-enterprise-tools": {
+      "command": "py",
+      "args": [
+        "C:\\Users\\YOUR_USER\\asa\\asa\\asa_cli.py",
+        "proxy-stdio",
+        "--policy",
+        "C:\\Users\\YOUR_USER\\asa\\asa\\asa_policy.json",
+        "--manifest",
+        "C:\\Users\\YOUR_USER\\asa\\asa\\mcp_tools_clean.json",
+        "--lock",
+        "C:\\Users\\YOUR_USER\\asa\\asa\\asa.lock.json",
+        "--ledger",
+        "C:\\Users\\YOUR_USER\\asa\\asa\\claude_audit.jsonl",
+        "--",
+        "py",
+        "-m",
+        "asa.mock_mcp_server",
+        "--mode",
+        "stdio"
+      ]
+    }
+  }
+}

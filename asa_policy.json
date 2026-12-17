@@ -2,6 +2,7 @@
   "schema": "asa-policy/v1",
   "policy_id": "enterprise-agent-baseline-2026",
   "enforcement_mode": "enforce",
+  "http_session_binding": "caller",
   "description": "Default least-privilege runtime policy for autonomous MCP 2026-07-28 agents.",
   "require_lockfile_verification": true,
   "allowed_origins": [

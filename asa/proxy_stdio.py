@@ -1,7 +1,8 @@
 """
-Live Transparent MCP stdio Proxy.
-Wraps any local MCP server command (e.g., Claude Desktop / Cursor / Ollama tool server)
+Live Transparent MCP stdio Proxy (v0.3).
+Wraps any local MCP server command (Claude Desktop, Cursor, Ollama agents)
 and intercepts newline-delimited JSON-RPC 2.0 traffic over stdin/stdout in real time.
+Strict JSON-RPC 2.0 compliant: never writes logs to stdout; passes upstream errors cleanly.
 """
 
 from __future__ import annotations
@@ -95,33 +96,31 @@ class AsaStdioProxy:
     ) -> Optional[Dict[str, Any]]:
         method = msg.get("method", "")
 
-        # Notification (no id): forward without expecting a response
         if "id" not in msg:
             up_in.write(json.dumps(msg) + "\n")
             up_in.flush()
             return None
 
-        # Intercept tools/call through Asa's 5-stage stateful firewall
         if method == "tools/call":
             params = msg.get("params", {}) or {}
             meta = params.get("_meta", {}) or {}
-            session_id = str(meta.get("io.asa/sessionId", self.session_id))
             agent_id = str(meta.get("io.asa/agentId", self.agent_id))
             hitl_token = meta.get("io.asa/hitlToken")
 
             def upstream_executor(_tool_name: str, _args: Dict[str, Any]) -> Any:
                 up_resp = self._roundtrip_upstream(msg, up_in, up_out)
+                if "error" in up_resp:
+                    return up_resp
                 return up_resp.get("result", up_resp)
 
             return self.gateway.handle_mcp_call(
                 msg,
-                session_id=session_id,
+                session_id=self.session_id,
                 agent_id=agent_id,
                 hitl_token=hitl_token,
                 executor=upstream_executor,
             )
 
-        # Forward to upstream and inspect tools/list responses for rug-pulls
         up_resp = self._roundtrip_upstream(msg, up_in, up_out)
         if method == "tools/list":
             return self.gateway.inspect_tools_list_response(

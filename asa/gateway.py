@@ -1,12 +1,12 @@
 """
-Asa Stateful Runtime Enforcement Gateway.
+Asa Stateful Runtime Enforcement Gateway (v0.3).
 Intercepts MCP JSON-RPC 2.0 `tools/call` and `tools/list` messages and enforces:
   1. Cryptographic tool pinning (rug-pull protection)
-  2. Deterministic argument guardrails (blocks secret/path exfiltration)
+  2. Normalized defense-in-depth argument guardrails (NFKC + URL-unquote)
   3. Stateful session taint firewall (blocks cross-tool attack chains)
   4. Scoped single-use HMAC-SHA256 human-in-the-loop (HITL) approval tokens
   5. Tamper-evident hash-chained compliance receipts
-  6. Shadow (dry-run) vs Enforce mode + live operational metrics
+  6. Strict JSON-RPC 2.0 response compliance (extensions placed in result._meta["io.asa"])
 """
 
 from __future__ import annotations
@@ -15,7 +15,9 @@ import hashlib
 import hmac
 import secrets
 import threading
+import unicodedata
 from typing import Any, Callable, Dict, Optional, Set
+from urllib.parse import unquote
 
 from asa.lockfile import canonical_json, hash_tool, verify_manifest
 from asa.policy import AsaPolicy
@@ -26,6 +28,21 @@ from asa.scanner import scan_manifest
 def hash_arguments(arguments: Dict[str, Any]) -> str:
     digest = hashlib.sha256(canonical_json(arguments).encode("utf-8")).hexdigest()
     return f"sha256:{digest}"
+
+
+def normalize_for_inspection(arguments: Dict[str, Any]) -> str:
+    """
+    Canonicalize arguments before guardrail matching:
+      - NFKC Unicode normalization (defeats fullwidth/homoglyph tricks like '.ｓｓｈ')
+      - Strip null bytes and invisible zero-width joiners
+      - Double URL-unquote (defeats '%2e%2e%2f' and '%252e' encodings)
+    """
+    raw = canonical_json(arguments)
+    norm = unicodedata.normalize("NFKC", raw)
+    for ch in ("\x00", "\u200b", "\u200c", "\u200d", "\u2060", "\ufeff"):
+        norm = norm.replace(ch, "")
+    decoded = unquote(unquote(norm))
+    return unicodedata.normalize("NFKC", decoded)
 
 
 class AsaGateway:
@@ -71,6 +88,7 @@ class AsaGateway:
             return {
                 "policy_id": self.policy.policy_id,
                 "enforcement_mode": self.enforcement_mode,
+                "http_session_binding": self.policy.http_session_binding,
                 "active_sessions": len(self._sessions),
                 "counters": dict(self._metrics),
             }
@@ -134,7 +152,7 @@ class AsaGateway:
     ) -> Dict[str, Any]:
         """
         Inspect an upstream MCP server's `tools/list` response before it reaches the AI model.
-        Catches silent rug-pulls and hidden prompt-poisoning directives in flight!
+        Catches silent rug-pulls and hidden prompt-poisoning directives in flight.
         """
         result = response.get("result", {})
         tools = result.get("tools", [])
@@ -208,7 +226,10 @@ class AsaGateway:
         hitl_token: Optional[str] = None,
         executor: Optional[Callable[[str, Dict[str, Any]], Any]] = None,
     ) -> Dict[str, Any]:
-        """Intercept and evaluate an MCP JSON-RPC 2.0 `tools/call` payload."""
+        """
+        Intercept and evaluate an MCP JSON-RPC 2.0 `tools/call` payload.
+        Returns strictly compliant JSON-RPC 2.0 responses (metadata in result._meta["io.asa"]).
+        """
         req_id = request.get("id")
         params = request.get("params", {})
         tool_name = params.get("name", "")
@@ -266,23 +287,47 @@ class AsaGateway:
                 reason=reason,
             )
 
+            asa_meta = {
+                "decision": effective_decision,
+                "rule_id": rule_id,
+                "owasp": owasp,
+                "receipt_seq": receipt["seq"],
+                "receipt_hash": receipt["receipt_hash"][:16],
+            }
+
             if should_execute:
                 with self._lock:
                     self._sessions[session_id] = set(new_taints)
                 exec_output = result
                 if exec_output is None and executor is not None:
                     exec_output = executor(tool_name, arguments)
+
+                if (
+                    isinstance(exec_output, dict)
+                    and exec_output.get("jsonrpc") == "2.0"
+                    and "error" in exec_output
+                ):
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": exec_output["error"],
+                    }
+
+                if isinstance(exec_output, dict):
+                    res_obj = dict(exec_output)
+                elif exec_output is None:
+                    res_obj = {"status": "executed", "tool": tool_name}
+                else:
+                    res_obj = {"value": exec_output}
+
+                meta_bucket = dict(res_obj.get("_meta", {})) if isinstance(res_obj.get("_meta"), dict) else {}
+                meta_bucket["io.asa"] = asa_meta
+                res_obj["_meta"] = meta_bucket
+
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
-                    "result": exec_output if exec_output is not None else {"status": "executed", "tool": tool_name},
-                    "asa_meta": {
-                        "decision": effective_decision,
-                        "rule_id": rule_id,
-                        "owasp": owasp,
-                        "receipt_seq": receipt["seq"],
-                        "receipt_hash": receipt["receipt_hash"][:16],
-                    },
+                    "result": res_obj,
                 }
 
             return {
@@ -291,24 +336,16 @@ class AsaGateway:
                 "error": {
                     "code": -32001 if decision == "DENY" else -32002,
                     "message": f"ASA_{decision}: {reason}",
-                    "data": {
-                        "decision": decision,
-                        "rule_id": rule_id,
-                        "owasp": owasp,
-                        "receipt_seq": receipt["seq"],
-                        "receipt_hash": receipt["receipt_hash"][:16],
-                    },
+                    "data": asa_meta,
                 },
             }
 
-        # Stage 0: Tool exists
         if live_tool is None:
             return finalize(
                 "DENY", "CORE-UNKNOWN-TOOL", "MCP09",
                 f"Tool '{tool_name}' is not registered.", taints_before,
             )
 
-        # Stage 1: Cryptographic Pinning (Rug-Pull Defense)
         if self.policy.require_lockfile:
             pinned = self.pinned_tools.get(tool_name)
             if not pinned:
@@ -322,16 +359,14 @@ class AsaGateway:
                     f"Tool '{tool_name}' hash mismatch! Definition changed after pinning.", taints_before,
                 )
 
-        # Stage 2: Deterministic Argument Guardrails
-        serialized_args = canonical_json(arguments)
+        inspected_args = normalize_for_inspection(arguments)
         for guard in self.policy.blocked_arg_patterns:
-            if guard["regex"].search(serialized_args):
+            if guard["regex"].search(inspected_args):
                 return finalize(
                     "DENY", guard["id"], guard.get("owasp", "ASI02 / MCP05"),
                     guard["reason"], taints_before,
                 )
 
-        # Stage 3: Stateful Session Taint Firewall
         for rule in self.policy.taint_rules:
             req_taint = rule["if_session_has_taint"]
             target_cap = rule["and_tool_has_capability"]
@@ -344,7 +379,6 @@ class AsaGateway:
                     if not self._verify_hitl_token(hitl_token, session_id, tool_name, args_hash):
                         return finalize("REQUIRE_HITL", rule["id"], owasp, rule["reason"], taints_before)
 
-        # Stage 4: Static HITL Gate for High-Impact Capabilities
         needs_hitl = any(cap in self.policy.hitl_capabilities for cap in tool_caps)
         if needs_hitl:
             if not self._verify_hitl_token(hitl_token, session_id, tool_name, args_hash):
@@ -353,7 +387,6 @@ class AsaGateway:
                     f"Tool '{tool_name}' requires a valid scoped human approval token.", taints_before,
                 )
 
-        # Stage 5: Allow & Update Session Taints
         updated_taints = set(taints_before) | tool_caps
         return finalize(
             "ALLOW", "POLICY-ALLOW", "NONE",

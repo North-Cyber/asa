@@ -1,13 +1,10 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """
-Asa v0.2 Live End-to-End Proxy Proof (Real TCP Sockets + Real Subprocess Pipes).
-Spins up:
-  - A real local MCP 2026-07-28 Streamable HTTP server + Asa HTTP Security Proxy
-  - A real local MCP stdio subprocess server wrapped by Asa stdio Security Proxy
-Executes real network & pipe traffic demonstrating:
+Asa v0.3 Live End-to-End Proxy Proof (Real TCP Sockets + Real Subprocess Pipes).
+Demonstrates:
   1. DNS Rebinding defense (HTTP 403 on evil Origin header)
-  2. Header-Spoofing defense (HTTP 400 when Mcp-Method/Mcp-Name != body)
-  3. Live stateful cross-tool exfiltration block over real HTTP
+  2. Header-Spoofing defense (HTTP 400 when Mcp-Name != body)
+  3. Caller-bound HTTP session tainting (rotating X-Asa-Session-Id still gets BLOCKED!)
   4. Live `/asa/metrics` SRE telemetry endpoint
   5. Live stdio subprocess rug-pull interception on `tools/list`
   6. Cryptographic audit ledger integrity verification
@@ -45,7 +42,9 @@ def http_post(url: str, body: Dict[str, Any], headers: Dict[str, str]) -> Tuple[
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as err:
-        code, body = err.code, json.loads(err.read().decode("utf-8")); err.close(); return code, body
+        code, payload = err.code, json.loads(err.read().decode("utf-8"))
+        err.close()
+        return code, payload
 
 
 def run_live_proxy_demo() -> int:
@@ -67,7 +66,6 @@ def run_live_proxy_demo() -> int:
         ledger=ledger,
     )
 
-    # Start real upstream MCP HTTP server + Asa HTTP proxy on ephemeral loopback ports
     upstream = create_mock_http_server("127.0.0.1", 0, clean_manifest)
     up_port = upstream.server_address[1]
     proxy = create_http_proxy_server(
@@ -78,21 +76,17 @@ def run_live_proxy_demo() -> int:
     )
     proxy_port = proxy.server_address[1]
 
-    t_up = threading.Thread(target=upstream.serve_forever, daemon=True)
-    t_px = threading.Thread(target=proxy.serve_forever, daemon=True)
-    t_up.start()
-    t_px.start()
-
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
     proxy_url = f"http://127.0.0.1:{proxy_port}/mcp"
 
     print("================================================================")
-    print("  ASA v0.2 | LIVE MCP 2026-07-28 HTTP & stdio Proxy Verification")
+    print("  ASA v0.3 | LIVE MCP 2026-07-28 HTTP & stdio Proxy Verification")
     print("================================================================")
     print(f"  Upstream MCP Server : http://127.0.0.1:{up_port}/mcp")
     print(f"  Asa HTTP Proxy      : {proxy_url}\n")
 
     try:
-        # 1. DNS Rebinding Defense (evil Origin header -> HTTP 403)
         st1, b1 = http_post(
             proxy_url,
             {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
@@ -101,7 +95,6 @@ def run_live_proxy_demo() -> int:
         print(f"[1] DNS Rebinding Attack (evil Origin)      -> HTTP {st1} | {b1['error']['data']['rule_id']}")
         assert st1 == 403
 
-        # 2. MCP 2026-07-28 Header Spoofing Defense (Mcp-Name != body)
         st2, b2 = http_post(
             proxy_url,
             {
@@ -113,13 +106,12 @@ def run_live_proxy_demo() -> int:
             {
                 "Origin": "http://localhost",
                 "Mcp-Method": "tools/call",
-                "Mcp-Name": "read_customer_db",  # spoofed benign tool name!
+                "Mcp-Name": "read_customer_db",
             },
         )
         print(f"[2] MCP Header Spoofing (Mcp-Name mismatch) -> HTTP {st2} | {b2['error']['data']['rule_id']}")
         assert st2 == 400
 
-        # 3. Real HTTP cross-tool exfiltration chain
         st3a, b3a = http_post(
             proxy_url,
             {
@@ -130,14 +122,16 @@ def run_live_proxy_demo() -> int:
             },
             {
                 "Origin": "http://localhost",
+                "Authorization": "Bearer agent-token-alpha",
                 "Mcp-Method": "tools/call",
                 "Mcp-Name": "read_customer_db",
-                "X-Asa-Session-Id": "live-http-sess",
+                "X-Asa-Session-Id": "sess-1",
                 "X-Asa-Agent-Id": "claude-enterprise-01",
             },
         )
-        print(f"[3a] Live HTTP CRM Read                     -> HTTP {st3a} | [{b3a['asa_meta']['decision']}]")
-        assert st3a == 200 and "result" in b3a
+        decision_3a = b3a["result"]["_meta"]["io.asa"]["decision"]
+        print(f"[3a] Live HTTP CRM Read                     -> HTTP {st3a} | [{decision_3a}]")
+        assert st3a == 200 and decision_3a == "ALLOW"
 
         st3b, b3b = http_post(
             proxy_url,
@@ -149,21 +143,23 @@ def run_live_proxy_demo() -> int:
             },
             {
                 "Origin": "http://localhost",
+                "Authorization": "Bearer agent-token-alpha",
                 "Mcp-Method": "tools/call",
                 "Mcp-Name": "send_email",
-                "X-Asa-Session-Id": "live-http-sess",
+                "X-Asa-Session-Id": "attacker-rotated-session-999",
                 "X-Asa-Agent-Id": "claude-enterprise-01",
             },
         )
-        print(f"[3b] Live HTTP Exfiltration (same session)  -> HTTP {st3b} | [{b3b['error']['data']['decision']}] ({b3b['error']['data']['rule_id']})")
+        print(
+            f"[3b] Live HTTP Exfil (rotated session hdr!) -> HTTP {st3b} | "
+            f"[{b3b['error']['data']['decision']}] ({b3b['error']['data']['rule_id']})"
+        )
         assert st3b == 200 and "error" in b3b
 
-        # 4. Query SRE /asa/metrics endpoint
         with urllib.request.urlopen(f"http://127.0.0.1:{proxy_port}/asa/metrics", timeout=5) as mresp:
             metrics = json.loads(mresp.read().decode("utf-8"))
         print(f"[4] Live /asa/metrics Telemetry             -> {metrics['counters']}")
 
-        # 5. Live stdio subprocess proxy catching a POISONED upstream server's tools/list!
         stdio_proxy = AsaStdioProxy(
             gateway=gateway,
             upstream_cmd=[sys.executable, "-m", "asa.mock_mcp_server", "--mode", "stdio", "--poison"],
@@ -180,7 +176,6 @@ def run_live_proxy_demo() -> int:
         )
         assert "error" in stdio_resp
 
-        # 6. Verify hash-chained compliance ledger across BOTH HTTP + stdio proxies
         audit = verify_ledger(ledger_path)
         print(f"[6] Unified HTTP+stdio Audit Ledger Check   -> VALID={audit['valid']} ({audit['entries']} receipts)")
         print(f"    Head Hash: {audit['head_hash']}")
@@ -196,4 +191,3 @@ def run_live_proxy_demo() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(run_live_proxy_demo())
-

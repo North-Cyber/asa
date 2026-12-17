@@ -1,4 +1,4 @@
-﻿name: Asa Security CI
+name: Asa Security CI
 
 on:
   push:
@@ -35,8 +35,15 @@ jobs:
       - name: Run live MCP 2026-07-28 HTTP + stdio proxy verification
         run: python asa_cli.py live-test
 
-      - name: Verify clean manifest scan & SARIF 2.1.0 export
-        run: python asa_cli.py scan mcp_tools_clean.json --sarif-out asa-clean.sarif
+      - name: Run live stdio agent demo (simulated LLM)
+        run: python examples/ollama_agent_demo.py --simulate
+
+      - name: Test reusable composite GitHub Action locally
+        uses: ./
+        with:
+          manifest: mcp_tools_clean.json
+          policy: asa_policy.json
+          sarif-output: asa-clean.sarif
 
       - name: Upload SARIF report to GitHub Security tab
         if: matrix.python-version == '3.14'
@@ -48,4 +55,3 @@ jobs:
         run: |
           python asa_cli.py audit-verify asa_live_audit.jsonl
           python asa_cli.py audit-export asa_live_audit.jsonl --out asa_siem.cef
-

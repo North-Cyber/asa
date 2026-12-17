@@ -1,0 +1,64 @@
+name: "Asa Agentic Security Gate"
+description: "Scan MCP tool manifests for stealth Unicode/poisoning, verify SHA-256 lockfiles, and export SARIF 2.1.0."
+author: "North-Cyber"
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  manifest:
+    description: "Path to MCP tool manifest JSON file"
+    required: true
+  policy:
+    description: "Optional path to asa_policy.json"
+    required: false
+    default: ""
+  lockfile:
+    description: "Optional path to asa.lock.json for cryptographic rug-pull verification"
+    required: false
+    default: ""
+  sarif-output:
+    description: "Output file path for SARIF 2.1.0 scan report"
+    required: false
+    default: "asa-results.sarif"
+  fail-on-critical:
+    description: "Fail workflow if CRITICAL poisoning findings or lockfile mismatches are detected"
+    required: false
+    default: "true"
+
+outputs:
+  sarif-file:
+    description: "Path to the generated SARIF 2.1.0 file"
+    value: ${{ inputs.sarif-output }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run Asa Pre-Flight Scanner & Lockfile Gate
+      shell: bash
+      env:
+        ASA_MANIFEST: ${{ inputs.manifest }}
+        ASA_POLICY: ${{ inputs.policy }}
+        ASA_LOCKFILE: ${{ inputs.lockfile }}
+        ASA_SARIF: ${{ inputs.sarif-output }}
+        ASA_FAIL: ${{ inputs.fail-on-critical }}
+      run: |
+        set -euo pipefail
+        SCAN_CMD=(python3 "${{ github.action_path }}/asa_cli.py" scan "$ASA_MANIFEST" --sarif-out "$ASA_SARIF")
+        if [ -n "$ASA_POLICY" ]; then
+          SCAN_CMD+=(--policy "$ASA_POLICY")
+        fi
+
+        set +e
+        "${SCAN_CMD[@]}"
+        SCAN_RC=$?
+        set -e
+
+        if [ "$SCAN_RC" -ne 0 ] && [ "$ASA_FAIL" = "true" ]; then
+          echo "::error::Asa detected CRITICAL tool poisoning or stealth Unicode findings."
+          exit $SCAN_RC
+        fi
+
+        if [ -n "$ASA_LOCKFILE" ]; then
+          python3 "${{ github.action_path }}/asa_cli.py" verify "$ASA_MANIFEST" --lock "$ASA_LOCKFILE"
+        fi

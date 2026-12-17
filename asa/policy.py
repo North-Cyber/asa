@@ -1,6 +1,7 @@
 """
 Declarative policy loader and schema validator for Asa (asa-policy/v1).
-Supports both 'enforce' (blocking) and 'shadow' (audit-only rollout) modes.
+Supports 'enforce' (blocking) and 'shadow' (audit-only rollout) modes,
+plus configurable HTTP session binding to prevent session-header rotation bypasses.
 """
 
 from __future__ import annotations
@@ -24,9 +25,16 @@ class AsaPolicy:
         if mode not in {"enforce", "shadow"}:
             raise PolicyError(f"Invalid enforcement_mode '{mode}' (expected 'enforce' or 'shadow').")
 
+        binding = str(raw.get("http_session_binding", "caller")).lower()
+        if binding not in {"caller", "header", "global"}:
+            raise PolicyError(
+                f"Invalid http_session_binding '{binding}' (expected 'caller', 'header', or 'global')."
+            )
+
         self.raw = raw
         self.policy_id: str = raw.get("policy_id", "unnamed-policy")
         self.enforcement_mode: str = mode
+        self.http_session_binding: str = binding
         self.require_lockfile: bool = bool(raw.get("require_lockfile_verification", True))
         self.allowed_origins: List[str] = list(
             raw.get("allowed_origins", ["http://localhost", "http://127.0.0.1"])

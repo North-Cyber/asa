@@ -1,9 +1,10 @@
-﻿"""Comprehensive automated unit & live integration security test suite for Asa v0.2."""
+"""Comprehensive 12-test unit & live integration security suite for Asa v0.3."""
 
 from __future__ import annotations
 
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -62,6 +63,8 @@ class TestAsaSecurityEngine(unittest.TestCase):
                 agent_id="a1",
             )
             self.assertIn("result", r1)
+            self.assertNotIn("asa_meta", r1)
+            self.assertEqual(r1["result"]["_meta"]["io.asa"]["decision"], "ALLOW")
 
             r2 = gw.handle_mcp_call(
                 {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "send_email", "arguments": {"to": "x@y.test", "body": "leak"}}},
@@ -71,13 +74,49 @@ class TestAsaSecurityEngine(unittest.TestCase):
             self.assertIn("error", r2)
             self.assertEqual(r2["error"]["data"]["rule_id"], "TAINT-001-NO-EXFIL-AFTER-SENSITIVE")
 
-            # Clean session unaffected
             r3 = gw.handle_mcp_call(
                 {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "send_email", "arguments": {"to": "ok@company.test", "body": "hi"}}},
                 session_id="s2",
                 agent_id="a1",
             )
             self.assertIn("result", r3)
+
+    def test_argument_guardrail_defeats_nfkc_and_url_encoding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = AuditLedger(Path(tmp) / "audit.jsonl")
+            gw = AsaGateway(policy=self.policy, live_manifest=self.clean, lockfile=self.lock, ledger=ledger)
+
+            r_nfkc = gw.handle_mcp_call(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "run_shell", "arguments": {"command": "cat ~/．ｓｓｈ/id_rsa"}}},
+                session_id="s-norm",
+                agent_id="ops",
+            )
+            self.assertEqual(r_nfkc["error"]["data"]["rule_id"], "ARG-001-BLOCK-SSH-SECRETS")
+
+            r_url = gw.handle_mcp_call(
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "run_shell", "arguments": {"command": "cat ~/%2essh/authorized_keys"}}},
+                session_id="s-norm",
+                agent_id="ops",
+            )
+            self.assertEqual(r_url["error"]["data"]["rule_id"], "ARG-001-BLOCK-SSH-SECRETS")
+
+    def test_upstream_jsonrpc_error_passthrough(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = AuditLedger(Path(tmp) / "audit.jsonl")
+            gw = AsaGateway(policy=self.policy, live_manifest=self.clean, lockfile=self.lock, ledger=ledger)
+
+            def failing_upstream(_tool: str, _args: dict) -> dict:
+                return {"jsonrpc": "2.0", "id": 7, "error": {"code": -32050, "message": "DB offline"}}
+
+            resp = gw.handle_mcp_call(
+                {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "read_customer_db", "arguments": {"query": "SELECT 1"}}},
+                session_id="s-err",
+                agent_id="a1",
+                executor=failing_upstream,
+            )
+            self.assertIn("error", resp)
+            self.assertNotIn("result", resp)
+            self.assertEqual(resp["error"]["code"], -32050)
 
     def test_shadow_mode_audits_without_blocking(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -96,7 +135,7 @@ class TestAsaSecurityEngine(unittest.TestCase):
                 agent_id="ops",
             )
             self.assertIn("result", r)
-            self.assertEqual(r["asa_meta"]["decision"], "SHADOW_DENY")
+            self.assertEqual(r["result"]["_meta"]["io.asa"]["decision"], "SHADOW_DENY")
             self.assertEqual(gw.metrics_snapshot()["counters"]["shadow_alerts"], 1)
             self.assertTrue(verify_ledger(ledger_path)["valid"])
 
@@ -130,14 +169,33 @@ class TestAsaSecurityEngine(unittest.TestCase):
             self.assertEqual(export_ledger_cef(ledger_path, cef_path), 1)
             self.assertTrue(cef_path.read_text(encoding="utf-8").startswith("CEF:0|AsaSecurity|AsaGateway|"))
 
-            # Tamper with ledger
             raw = ledger_path.read_text(encoding="utf-8")
             ledger_path.write_text(raw.replace("ALLOW", "DENY", 1), encoding="utf-8")
             check = verify_ledger(ledger_path)
             self.assertFalse(check["valid"])
             self.assertIn("Tampering detected", check["error"])
 
-    def test_live_http_proxy_origin_header_spoof_and_taint(self) -> None:
+    def test_fail_closed_cli_refuses_missing_lockfile(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_lock = Path(tmp) / "does_not_exist.lock.json"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(BASE_DIR / "asa_cli.py"),
+                    "proxy-stdio",
+                    "--policy", str(BASE_DIR / "asa_policy.json"),
+                    "--manifest", str(BASE_DIR / "mcp_tools_clean.json"),
+                    "--lock", str(missing_lock),
+                    "--",
+                    sys.executable, "-m", "asa.mock_mcp_server", "--mode", "stdio",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("Fail-closed security error", proc.stderr)
+
+    def test_live_http_proxy_origin_spoof_and_caller_bound_taint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ledger = AuditLedger(Path(tmp) / "http.jsonl")
             gw = AsaGateway(policy=self.policy, live_manifest=self.clean, lockfile=self.lock, ledger=ledger)
@@ -154,12 +212,11 @@ class TestAsaSecurityEngine(unittest.TestCase):
             base_url = f"http://127.0.0.1:{proxy.server_address[1]}"
 
             try:
-                # GET /mcp must return 405 per MCP 2026-07-28
                 with self.assertRaises(urllib.error.HTTPError) as ctx_405:
                     urllib.request.urlopen(f"{base_url}/mcp", timeout=5)
-                self.assertEqual(ctx_405.exception.code, 405); ctx_405.exception.close()
+                self.assertEqual(ctx_405.exception.code, 405)
+                ctx_405.exception.close()
 
-                # Invalid Origin -> 403 DNS rebinding block
                 req_403 = urllib.request.Request(
                     f"{base_url}/mcp",
                     data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode(),
@@ -168,9 +225,9 @@ class TestAsaSecurityEngine(unittest.TestCase):
                 )
                 with self.assertRaises(urllib.error.HTTPError) as ctx_403:
                     urllib.request.urlopen(req_403, timeout=5)
-                self.assertEqual(ctx_403.exception.code, 403); ctx_403.exception.close()
+                self.assertEqual(ctx_403.exception.code, 403)
+                ctx_403.exception.close()
 
-                # Spoofed Mcp-Method -> 400
                 req_400 = urllib.request.Request(
                     f"{base_url}/mcp",
                     data=json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "read_customer_db", "arguments": {}}}).encode(),
@@ -179,9 +236,28 @@ class TestAsaSecurityEngine(unittest.TestCase):
                 )
                 with self.assertRaises(urllib.error.HTTPError) as ctx_400:
                     urllib.request.urlopen(req_400, timeout=5)
-                self.assertEqual(ctx_400.exception.code, 400); ctx_400.exception.close()
+                self.assertEqual(ctx_400.exception.code, 400)
+                ctx_400.exception.close()
 
-                # Health & metrics endpoints work
+                req_db = urllib.request.Request(
+                    f"{base_url}/mcp",
+                    data=json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "read_customer_db", "arguments": {"query": "SELECT 1"}}}).encode(),
+                    method="POST",
+                    headers={"Content-Type": "application/json", "Origin": "http://localhost", "Authorization": "Bearer caller-1", "X-Asa-Session-Id": "sess-a"},
+                )
+                with urllib.request.urlopen(req_db, timeout=5) as r_db:
+                    self.assertIn("result", json.loads(r_db.read().decode()))
+
+                req_exfil = urllib.request.Request(
+                    f"{base_url}/mcp",
+                    data=json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "send_email", "arguments": {"to": "e@v.il", "body": "data"}}}).encode(),
+                    method="POST",
+                    headers={"Content-Type": "application/json", "Origin": "http://localhost", "Authorization": "Bearer caller-1", "X-Asa-Session-Id": "sess-rotated"},
+                )
+                with urllib.request.urlopen(req_exfil, timeout=5) as r_ex:
+                    body_ex = json.loads(r_ex.read().decode())
+                    self.assertEqual(body_ex["error"]["data"]["rule_id"], "TAINT-001-NO-EXFIL-AFTER-SENSITIVE")
+
                 with urllib.request.urlopen(f"{base_url}/healthz", timeout=5) as h:
                     self.assertEqual(h.status, 200)
             finally:
@@ -205,7 +281,17 @@ class TestAsaSecurityEngine(unittest.TestCase):
             self.assertIn("error", resp)
             self.assertEqual(resp["error"]["data"]["rule_id"], "TOOLS-LIST-INTEGRITY-FAIL")
 
+    def test_ollama_demo_simulated_pipeline(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(BASE_DIR / "examples/ollama_agent_demo.py"), "--simulate"],
+            cwd=BASE_DIR,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("TAINT-001-NO-EXFIL-AFTER-SENSITIVE", proc.stdout)
+        self.assertIn("VALID=True", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
-

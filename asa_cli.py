@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
-Asa CLI v0.2: Agentic Policy Engine, Pre-Flight Scanner, Lockfile Manager,
-Live MCP 2026-07-28 Proxies (HTTP + stdio), SARIF & SIEM CEF Exporters.
+Asa CLI v0.3: Agentic Policy Engine, Pre-Flight Scanner, Lockfile Manager,
+Fail-Closed MCP 2026-07-28 Proxies (HTTP + stdio), SARIF & SIEM CEF Exporters.
 """
 
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
+from typing import Any, Dict
 
 from asa.gateway import AsaGateway
 from asa.lockfile import build_lockfile, load_json, save_lockfile, verify_manifest
@@ -18,6 +20,27 @@ from asa.receipts import AuditLedger, export_ledger_cef, verify_ledger
 from asa.scanner import export_sarif, scan_manifest
 from demo_attack import run_demo
 from live_proxy_demo import run_live_proxy_demo
+
+
+def _load_lockfile_fail_closed(
+    lock_path: Path,
+    manifest: Dict[str, Any],
+    policy: AsaPolicy,
+    allow_bootstrap: bool,
+) -> Dict[str, Any]:
+    """Fail-closed lockfile loader: refuses to silently invent trust if asa.lock.json is missing."""
+    if lock_path.exists():
+        return load_json(lock_path)
+    if not policy.require_lockfile or allow_bootstrap:
+        print(
+            f"[ASA WARNING] Lockfile '{lock_path}' not found; bootstrapping from manifest due to explicit override.",
+            file=sys.stderr,
+        )
+        return build_lockfile(manifest)
+    raise FileNotFoundError(
+        f"Fail-closed security error: required lockfile '{lock_path}' does not exist. "
+        f"Run 'asa lock <manifest> --out {lock_path}' first, or pass --allow-unpinned-bootstrap for local dev."
+    )
 
 
 def cmd_scan(args: argparse.Namespace) -> int:
@@ -102,7 +125,14 @@ def cmd_audit_export(args: argparse.Namespace) -> int:
 def cmd_proxy_http(args: argparse.Namespace) -> int:
     policy = AsaPolicy.from_file(Path(args.policy))
     manifest = load_json(Path(args.manifest))
-    lockfile = load_json(Path(args.lock)) if Path(args.lock).exists() else build_lockfile(manifest)
+    try:
+        lockfile = _load_lockfile_fail_closed(
+            Path(args.lock), manifest, policy, args.allow_unpinned_bootstrap
+        )
+    except FileNotFoundError as exc:
+        print(f"[ASA ERROR] {exc}", file=sys.stderr)
+        return 2
+
     ledger = AuditLedger(Path(args.ledger))
     gw = AsaGateway(
         policy=policy,
@@ -117,27 +147,43 @@ def cmd_proxy_http(args: argparse.Namespace) -> int:
         upstream_url=args.upstream,
         gateway=gw,
     )
-    print(f"[ASA] Streamable HTTP Proxy listening on http://{args.host}:{args.port}/mcp")
-    print(f"[ASA] Forwarding to {args.upstream} | mode={gw.enforcement_mode} | ledger={args.ledger}")
+    print(f"[ASA] Streamable HTTP Proxy listening on http://{args.host}:{args.port}/mcp", file=sys.stderr)
+    print(
+        f"[ASA] Forwarding to {args.upstream} | mode={gw.enforcement_mode} | "
+        f"session_binding={policy.http_session_binding} | ledger={args.ledger}",
+        file=sys.stderr,
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\n[ASA] Shutting down HTTP proxy cleanly.")
+        print("\n[ASA] Shutting down HTTP proxy cleanly.", file=sys.stderr)
     finally:
         server.server_close()
     return 0
 
 
 def cmd_proxy_stdio(args: argparse.Namespace) -> int:
-    if not args.upstream_cmd:
-        print("Error: specify upstream MCP command after '--' (e.g., py asa_cli.py proxy-stdio -- py -m asa.mock_mcp_server)")
-        return 2
     cmd = args.upstream_cmd
     if cmd and cmd[0] == "--":
         cmd = cmd[1:]
+    if not cmd:
+        print(
+            "Error: specify upstream MCP command after '--' "
+            "(e.g., py asa_cli.py proxy-stdio -- py -m asa.mock_mcp_server --mode stdio)",
+            file=sys.stderr,
+        )
+        return 2
+
     policy = AsaPolicy.from_file(Path(args.policy))
     manifest = load_json(Path(args.manifest))
-    lockfile = load_json(Path(args.lock)) if Path(args.lock).exists() else build_lockfile(manifest)
+    try:
+        lockfile = _load_lockfile_fail_closed(
+            Path(args.lock), manifest, policy, args.allow_unpinned_bootstrap
+        )
+    except FileNotFoundError as exc:
+        print(f"[ASA ERROR] {exc}", file=sys.stderr)
+        return 2
+
     ledger = AuditLedger(Path(args.ledger))
     gw = AsaGateway(
         policy=policy,
@@ -153,7 +199,7 @@ def cmd_proxy_stdio(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="asa",
-        description="Asa v0.2: Open-Source Agentic Policy Engine & MCP 2026-07-28 Runtime Gateway",
+        description="Asa v0.3: Open-Source Agentic Policy Engine & MCP 2026-07-28 Runtime Gateway",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -197,6 +243,11 @@ def main() -> int:
     p_http.add_argument("--lock", default="asa.lock.json")
     p_http.add_argument("--ledger", default="asa_http_audit.jsonl")
     p_http.add_argument("--mode", choices=["enforce", "shadow"], default="enforce")
+    p_http.add_argument(
+        "--allow-unpinned-bootstrap",
+        action="store_true",
+        help="Explicitly allow local dev startup without a pre-generated asa.lock.json",
+    )
     p_http.set_defaults(func=cmd_proxy_http)
 
     p_stdio = sub.add_parser("proxy-stdio", help="Wrap a local MCP stdio server with Asa security proxy.")
@@ -205,6 +256,11 @@ def main() -> int:
     p_stdio.add_argument("--lock", default="asa.lock.json")
     p_stdio.add_argument("--ledger", default="asa_stdio_audit.jsonl")
     p_stdio.add_argument("--mode", choices=["enforce", "shadow"], default="enforce")
+    p_stdio.add_argument(
+        "--allow-unpinned-bootstrap",
+        action="store_true",
+        help="Explicitly allow local dev startup without a pre-generated asa.lock.json",
+    )
     p_stdio.add_argument("upstream_cmd", nargs=argparse.REMAINDER, help="Upstream MCP command after '--'")
     p_stdio.set_defaults(func=cmd_proxy_stdio)
 

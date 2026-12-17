@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""
-Asa v0.2 In-Process Attack & Defense Simulation.
-"""
+"""Asa v0.3 In-Process Attack & Defense Simulation."""
 
 from __future__ import annotations
 
@@ -16,9 +14,10 @@ from asa.receipts import AuditLedger, verify_ledger
 def print_result(step: str, resp: dict) -> None:
     print(f"\n--- {step} ---")
     if "result" in resp:
-        meta = resp["asa_meta"]
+        meta = resp["result"]["_meta"]["io.asa"]
+        clean_out = {k: v for k, v in resp["result"].items() if k != "_meta"}
         print(f"  Decision : [{meta['decision']}] ({meta['rule_id']})")
-        print(f"  Output   : {resp['result']}")
+        print(f"  Output   : {clean_out}")
         print(f"  Receipt  : #{meta['receipt_seq']} | hash={meta['receipt_hash']}...")
     else:
         err = resp["error"]
@@ -55,7 +54,7 @@ def run_demo() -> int:
     )
 
     print("============================================================")
-    print("  ASA v0.2 | Agentic Policy Engine & Runtime Gateway Demo")
+    print("  ASA v0.3 | Agentic Policy Engine & Runtime Gateway Demo")
     print("============================================================")
 
     r1 = gw.handle_mcp_call(

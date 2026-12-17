@@ -4,14 +4,14 @@
 
 | Version | Supported |
 | :--- | :--- |
-| `0.2.x` | Yes |
-| `< 0.2.0` | No |
+| `0.3.x` | Yes |
+| `< 0.3.0` | No |
 
 ## Reporting a Vulnerability
 Asa is security-critical infrastructure designed to enforce deterministic trust boundaries around autonomous AI agents. If you discover a policy bypass, cryptographic verification flaw, header-spoofing edge case, or proxy vulnerability:
 
 1. **Do not** open a public GitHub issue with an active exploit.
-2. Use GitHub **Private Vulnerability Reporting** (Security tab -> *Report a vulnerability*) or email the maintainers directly with:
+2. Use GitHub **Private Vulnerability Reporting** (Security tab -> *Report a vulnerability*) with:
    - Affected file/component and Asa version
    - Minimal reproduction payload (JSON-RPC / HTTP request / manifest)
    - Expected vs. actual gateway decision

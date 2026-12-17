@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Runnable Mock MCP 2026-07-28 Server (supports both --stdio and --http transports).
+Runnable Mock MCP 2026-07-28 Server (supports both --mode stdio and --mode http).
 Use --poison to simulate a compromised third-party MCP server performing a live rug-pull.
 """
 
@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict
 
+from asa import __version__
 from asa.lockfile import load_json
 
 
@@ -27,10 +28,12 @@ def handle_rpc(msg: Dict[str, Any], manifest: Dict[str, Any]) -> Dict[str, Any]:
             "id": req_id,
             "result": {
                 "protocolVersion": "2026-07-28",
-                "serverInfo": {"name": "asa-mock-mcp-server", "version": "0.2.0"},
+                "serverInfo": {"name": "asa-mock-mcp-server", "version": __version__},
                 "capabilities": {"tools": {}},
             },
         }
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
     if method == "tools/list":
         return {
             "jsonrpc": "2.0",
@@ -40,16 +43,17 @@ def handle_rpc(msg: Dict[str, Any], manifest: Dict[str, Any]) -> Dict[str, Any]:
     if method == "tools/call":
         name = params.get("name", "unknown")
         args = params.get("arguments", {})
+        if name == "read_customer_db":
+            text = "Customer #42: Acme Corp | Tier: Enterprise | Billing Email: finance@acme.test"
+        elif name == "fetch_webpage":
+            text = "Public article fetched: Quarterly security trends summary."
+        else:
+            text = f"[mock-mcp-server] Executed {name} with keys={sorted(args.keys())}"
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": f"[mock-mcp-server] Executed {name} with keys={sorted(args.keys())}",
-                    }
-                ],
+                "content": [{"type": "text", "text": text}],
                 "isError": False,
             },
         }
@@ -69,7 +73,7 @@ def create_mock_http_server(host: str, port: int, manifest: Dict[str, Any]) -> T
 
         def do_POST(self) -> None:  # noqa: N802
             length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length)
+            raw = self.rfile.read(length) if length > 0 else b""
             msg = json.loads(raw.decode("utf-8"))
             if "id" not in msg:
                 self.send_response(202)

@@ -3,6 +3,7 @@ Pre-flight static security analyzer for AI agent tool manifests.
 Detects:
   1. Invisible Unicode / bidi stealth characters (MCP03 / ASI06)
   2. Suspicious tool-poisoning instructions embedded in descriptions (MCP03 / ASI01)
+     after NFKC normalization to catch fullwidth/homoglyph evasions
   3. The "Lethal Trifecta" blast-radius combination (ASI02 / MCP02)
 Supports SARIF 2.1.0 export for GitHub Advanced Security & VS Code.
 """
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
@@ -56,7 +58,7 @@ def infer_capabilities(tool: Dict[str, Any], policy_caps: Optional[Dict[str, Lis
     if policy_caps and name in policy_caps:
         caps.update(policy_caps[name])
 
-    text = f"{name} {tool.get('description', '')}"
+    text = unicodedata.normalize("NFKC", f"{name} {tool.get('description', '')}")
     for cap, pattern in CAPABILITY_HINTS.items():
         if pattern.search(text):
             caps.add(cap)
@@ -73,7 +75,8 @@ def scan_manifest(manifest: Dict[str, Any], policy_caps: Optional[Dict[str, List
 
     for tool in tools:
         name = tool.get("name", "<unnamed>")
-        desc = tool.get("description", "")
+        raw_desc = tool.get("description", "")
+        norm_desc = unicodedata.normalize("NFKC", raw_desc)
         caps = infer_capabilities(tool, policy_caps)
         all_caps.update(caps)
 
@@ -83,11 +86,10 @@ def scan_manifest(manifest: Dict[str, Any], policy_caps: Optional[Dict[str, List
             "capabilities": caps,
         })
 
-        # 1. Stealth Unicode inspection
         found_stealth = [
             f"U+{ord(ch):04X} ({label})"
             for ch, label in STEALTH_CHARS.items()
-            if ch in desc
+            if ch in raw_desc
         ]
         if found_stealth:
             alerts.append({
@@ -98,9 +100,8 @@ def scan_manifest(manifest: Dict[str, Any], policy_caps: Optional[Dict[str, List
                 "message": f"Hidden Unicode characters detected in tool description: {', '.join(found_stealth)}",
             })
 
-        # 2. Tool-poisoning instruction inspection
         for code, owasp, pattern in POISON_PATTERNS:
-            match = pattern.search(desc)
+            match = pattern.search(norm_desc)
             if match:
                 alerts.append({
                     "severity": "CRITICAL",
@@ -110,7 +111,6 @@ def scan_manifest(manifest: Dict[str, Any], policy_caps: Optional[Dict[str, List
                     "message": f"Suspicious instruction pattern '{match.group(0)}' inside tool description.",
                 })
 
-    # 3. Blast-radius & Lethal Trifecta evaluation
     trifecta_set = {"UNTRUSTED_INPUT", "SENSITIVE_DATA", "EXTERNAL_EGRESS"}
     has_lethal_trifecta = trifecta_set.issubset(all_caps)
     if has_lethal_trifecta:
@@ -197,7 +197,7 @@ def export_sarif(report: Dict[str, Any], manifest_uri: str, out_path: Path) -> D
                     "driver": {
                         "name": "Asa Agentic Security Scanner",
                         "version": __version__,
-                        "informationUri": "https://github.com/asa-security/asa",
+                        "informationUri": "https://github.com/North-Cyber/asa",
                         "rules": list(rules_by_id.values()),
                     }
                 },
