@@ -1,5 +1,6 @@
-# Asa — Open-Source Agentic Policy Engine & MCP Runtime Gateway (v0.2)
+﻿# Asa â€” Open-Source Agentic Policy Engine & MCP Runtime Gateway (v0.2)
 
+[![Asa Security CI](https://github.com/North-Cyber/asa/actions/workflows/ci.yml/badge.svg)](https://github.com/North-Cyber/asa/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-brightgreen.svg)]()
 [![MCP Spec](https://img.shields.io/badge/MCP-2026--07--28-purple.svg)]()
@@ -10,21 +11,21 @@
 ---
 
 ## Why Asa Exists
-The **2026-07-28 MCP specification** standardized stateless Streamable HTTP and stdio transports, solving how AI agents connect to enterprise tools—but removing protocol-level sessions left a massive security gap. Traditional IAM checks one API call at a time, which fails when a prompt-injected agent chains individually allowed tools (`read_customer_db` -> `send_email`) to exfiltrate data, or when a third-party MCP server silently alters a tool description ("rug-pull").
+The **2026-07-28 MCP specification** standardized stateless Streamable HTTP and stdio transports, solving how AI agents connect to enterprise toolsâ€”but removing protocol-level sessions left a massive security gap. Traditional IAM checks one API call at a time, which fails when a prompt-injected agent chains individually allowed tools (`read_customer_db` -> `send_email`) to exfiltrate data, or when a third-party MCP server silently alters a tool description ("rug-pull").
 
 Asa enforces deterministic security controls **outside the LLM** so safety never depends on hoping the model behaves:
 
-1. **Live Transparent MCP Proxies (HTTP + stdio)** — Enforces MCP `2026-07-28` transport hardening (`Origin` DNS-rebinding protection -> `403`, `Mcp-Method`/`Mcp-Name` anti-spoofing -> `400`, stateless `405` on legacy `GET`/`DELETE`, live `tools/list` rug-pull interception, and `/healthz` + `/asa/metrics`).
-2. **Cryptographic Tool Pinning (`asa.lock.json`)** — SHA-256 hashes every approved tool's name, description, and input schema to catch silent rug-pulls and unapproved shadow tools.
-3. **Pre-Flight Poisoning & Blast-Radius Scanner + SARIF 2.1.0** — Detects invisible zero-width/bidi Unicode characters, hidden override directives, and the **Lethal Trifecta** (`UNTRUSTED_INPUT` + `SENSITIVE_DATA` + `EXTERNAL_EGRESS`), with GitHub Security tab SARIF output.
-4. **Stateful Session Taint Firewall (`asa_policy.json`)** — Tracks capability taints per session across stateless MCP calls and blocks toxic cross-tool exfiltration or mutation chains.
-5. **Scoped Single-Use HITL Approval Tokens** — Requires an HMAC-SHA256 approval token cryptographically bound to `(session_id, tool_name, arguments_hash, nonce)` for high-impact actions.
-6. **Tamper-Evident Audit Ledger + SIEM CEF Export** — Writes every decision to a SHA-256 hash-chained `.jsonl` ledger verifiable via `asa audit-verify` and exportable to Splunk/Sentinel/QRadar via ArcSight CEF.
-7. **Enterprise Rollout Shadow Mode** — Run `--mode shadow` to audit production agent traffic safely before switching to `--mode enforce`.
+1. **Live Transparent MCP Proxies (HTTP + stdio)** â€” Enforces MCP `2026-07-28` transport hardening (`Origin` DNS-rebinding protection -> `403`, `Mcp-Method`/`Mcp-Name` anti-spoofing -> `400`, stateless `405` on legacy `GET`/`DELETE`, live `tools/list` rug-pull interception, and `/healthz` + `/asa/metrics`).
+2. **Cryptographic Tool Pinning (`asa.lock.json`)** â€” SHA-256 hashes every approved tool's name, description, and input schema to catch silent rug-pulls and unapproved shadow tools.
+3. **Pre-Flight Poisoning & Blast-Radius Scanner + SARIF 2.1.0** â€” Detects invisible zero-width/bidi Unicode characters, hidden override directives, and the **Lethal Trifecta** (`UNTRUSTED_INPUT` + `SENSITIVE_DATA` + `EXTERNAL_EGRESS`), with GitHub Security tab SARIF output.
+4. **Stateful Session Taint Firewall (`asa_policy.json`)** â€” Tracks capability taints per session across stateless MCP calls and blocks toxic cross-tool exfiltration or mutation chains.
+5. **Scoped Single-Use HITL Approval Tokens** â€” Requires an HMAC-SHA256 approval token cryptographically bound to `(session_id, tool_name, arguments_hash, nonce)` for high-impact actions.
+6. **Tamper-Evident Audit Ledger + SIEM CEF Export** â€” Writes every decision to a SHA-256 hash-chained `.jsonl` ledger verifiable via `asa audit-verify` and exportable to Splunk/Sentinel/QRadar via ArcSight CEF.
+7. **Enterprise Rollout Shadow Mode** â€” Run `--mode shadow` to audit production agent traffic safely before switching to `--mode enforce`.
 
 ---
 
-## 60-Second Quickstart (Zero Dependencies — Python 3.10+)
+## 60-Second Quickstart (Zero Dependencies â€” Python 3.10+)
 
 ```powershell
 # 1. Run the LIVE end-to-end HTTP + stdio network proxy proof
@@ -57,9 +58,10 @@ py asa_cli.py proxy-stdio -- py -m asa.mock_mcp_server --mode stdio
 ---
 
 ## Documentation & Standards
-- **[Threat Model & OWASP Mapping](docs/THREAT_MODEL.md)** — Maps every Asa control to **OWASP Top 10 for Agentic Applications (2026)**, **OWASP MCP Top 10**, **NIST AI RMF 1.0**, and **EU AI Act** auditability.
-- **[Architecture Guide](docs/ARCHITECTURE.md)** — Packet-by-packet breakdown of the proxy and 5-stage gateway.
+- **[Threat Model & OWASP Mapping](docs/THREAT_MODEL.md)** â€” Maps every Asa control to **OWASP Top 10 for Agentic Applications (2026)**, **OWASP MCP Top 10**, **NIST AI RMF 1.0**, and **EU AI Act** auditability.
+- **[Architecture Guide](docs/ARCHITECTURE.md)** â€” Packet-by-packet breakdown of the proxy and 5-stage gateway.
 - **[Security Policy](SECURITY.md)** & **[Contributing Guide](CONTRIBUTING.md)**.
 
 ## License
 Licensed under the **Apache License 2.0**. See [LICENSE](LICENSE).
+

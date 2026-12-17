@@ -1,5 +1,5 @@
-# Replace @your-github-username with your actual GitHub handle
-* @your-github-username
-/asa/ @your-github-username
-/asa_policy.json @your-github-username
-/.github/ @your-github-username
+﻿# Default governance and security owners for Asa
+* @North-Cyber
+/asa/ @North-Cyber
+/asa_policy.json @North-Cyber
+/.github/ @North-Cyber
